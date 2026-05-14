@@ -1,0 +1,144 @@
+name: NFT mint bot
+
+# Manual trigger only. We deliberately do NOT run this on push / schedule
+# because the job signs and broadcasts on-chain transactions using a key
+# stored in repo secrets. Every run is a deliberate operator action.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build the tx but never broadcast (recommended for the first run)"
+        type: boolean
+        required: true
+        default: true
+      max_runtime_minutes:
+        description: "Stop polling after this many minutes (1-350; GH hard cap is 360)"
+        type: string
+        required: true
+        default: "30"
+      mint_quantity:
+        description: "Quantity passed to mint(uint256). Set to 0 for no-arg mint()."
+        type: string
+        required: true
+        default: "1"
+      mint_value_wei:
+        description: "Wei to send with the mint call (price * quantity). 0 for free mints."
+        type: string
+        required: true
+        default: "0"
+      poll_interval_seconds:
+        description: "How often the bot polls mintActive()"
+        type: string
+        required: true
+        default: "3"
+      log_level:
+        description: "Bot log verbosity"
+        type: choice
+        options:
+          - INFO
+          - DEBUG
+          - WARNING
+        default: INFO
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only one mint job at a time; queue the rest so we never get two parallel
+  # nonce attempts from the same wallet.
+  group: nft-mint-bot
+  cancel-in-progress: false
+
+jobs:
+  mint:
+    name: Run minting bot
+    runs-on: ubuntu-latest
+    # If you want a manual approval gate, create an Environment named
+    # `nft-mint` in repo Settings -> Environments and add required reviewers.
+    # Then uncomment the next line.
+    # environment: nft-mint
+    timeout-minutes: 355  # GH hosted-runner hard cap is 360; leave a margin
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          minutes='${{ inputs.max_runtime_minutes }}'
+          if ! [[ "$minutes" =~ ^[0-9]+$ ]] || [ "$minutes" -lt 1 ] || [ "$minutes" -gt 350 ]; then
+            echo "::error::max_runtime_minutes must be an integer between 1 and 350 (got: $minutes)"
+            exit 1
+          fi
+          for value in '${{ inputs.mint_quantity }}' '${{ inputs.mint_value_wei }}' '${{ inputs.poll_interval_seconds }}'; do
+            if ! [[ "$value" =~ ^[0-9]+$ ]]; then
+              echo "::error::numeric input must be a non-negative integer (got: $value)"
+              exit 1
+            fi
+          done
+
+      - name: Verify required secrets and vars are set
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "${INFURA_RPC_URL:-}" ] || missing+=("secrets.INFURA_RPC_URL")
+          [ -n "${CONTRACT_ADDRESS:-}" ] || missing+=("vars.CONTRACT_ADDRESS")
+          [ -n "${PRIVATE_KEY:-}" ] || missing+=("secrets.PRIVATE_KEY")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required configuration: ${missing[*]}"
+            echo "Configure them at repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+        env:
+          INFURA_RPC_URL: ${{ secrets.INFURA_RPC_URL }}
+          CONTRACT_ADDRESS: ${{ vars.CONTRACT_ADDRESS }}
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: nft-mint-bot/requirements.txt
+
+      - name: Install dependencies
+        working-directory: nft-mint-bot
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run the mint bot
+        working-directory: nft-mint-bot
+        env:
+          INFURA_RPC_URL: ${{ secrets.INFURA_RPC_URL }}
+          CONTRACT_ADDRESS: ${{ vars.CONTRACT_ADDRESS }}
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+          MINT_QUANTITY: ${{ inputs.mint_quantity }}
+          MINT_VALUE_WEI: ${{ inputs.mint_value_wei }}
+          POLL_INTERVAL_SECONDS: ${{ inputs.poll_interval_seconds }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          LOG_LEVEL: ${{ inputs.log_level }}
+        run: |
+          set -euo pipefail
+          # Mask the key in logs as a belt-and-suspenders defense in case
+          # something accidentally echoes it (the bot itself never does).
+          echo "::add-mask::$PRIVATE_KEY"
+          # Bound the bot's runtime to (input - 30s) so the GH timeout-minutes
+          # cap never kills us mid-broadcast.
+          minutes='${{ inputs.max_runtime_minutes }}'
+          max_seconds=$(( minutes * 60 - 30 ))
+          [ "$max_seconds" -lt 30 ] && max_seconds=30
+          echo "Bot will run for at most ${max_seconds}s (dry_run=${DRY_RUN})."
+          # SIGTERM is handled cleanly by bot.py (see signal handlers in run()).
+          # On timeout, `timeout` exits 124; we translate that to a friendly
+          # message rather than a stack trace.
+          set +e
+          timeout --signal=SIGTERM "${max_seconds}s" python bot.py
+          rc=$?
+          set -e
+          if [ "$rc" -eq 124 ]; then
+            echo "::notice::Bot timed out after ${max_seconds}s without mintActive becoming true."
+            exit 0
+          fi
+          exit "$rc"
