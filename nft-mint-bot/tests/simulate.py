@@ -165,6 +165,123 @@ def _run_config_validation_tests() -> None:
                 os.environ[key] = value
 
 
+def _run_private_key_prompt_tests() -> None:
+    """Cover the getpass fallback for a missing PRIVATE_KEY."""
+    import os
+    from unittest.mock import patch
+
+    saved = {k: os.environ.get(k) for k in (
+        "INFURA_RPC_URL", "CONTRACT_ADDRESS", "PRIVATE_KEY",
+    )}
+    try:
+        # Set the other required env vars so we isolate the PRIVATE_KEY logic.
+        os.environ["INFURA_RPC_URL"] = "http://x"
+        os.environ["CONTRACT_ADDRESS"] = "0x" + "00" * 19 + "01"
+        os.environ.pop("PRIVATE_KEY", None)
+
+        # 1) No PRIVATE_KEY + non-TTY stdin → ConfigError, no prompt invoked.
+        with patch("sys.stdin.isatty", return_value=False), patch(
+            "getpass.getpass"
+        ) as mock_getpass:
+            try:
+                bot.Config.from_env()
+            except bot.ConfigError as exc:
+                msg = str(exc)
+                assert "stdin is not a TTY" in msg, (
+                    f"unexpected ConfigError text: {msg!r}"
+                )
+                assert mock_getpass.call_count == 0, (
+                    "getpass.getpass() was called when stdin is not a TTY"
+                )
+                log.info(
+                    "    PASS: non-TTY + missing PRIVATE_KEY → ConfigError "
+                    "without prompting"
+                )
+            else:
+                raise AssertionError(
+                    "Config.from_env should have raised when stdin is not a TTY"
+                )
+
+        # 2) No PRIVATE_KEY + TTY stdin → getpass is invoked, value flows
+        #    through into the Config, and is never persisted.
+        with patch("sys.stdin.isatty", return_value=True), patch(
+            "getpass.getpass", return_value=TEST_KEY
+        ) as mock_getpass:
+            cfg = bot.Config.from_env()
+            assert mock_getpass.call_count == 1, (
+                f"getpass.getpass() called {mock_getpass.call_count} times, expected 1"
+            )
+            assert cfg.private_key == TEST_KEY, "prompted value did not reach Config"
+            assert "PRIVATE_KEY" not in os.environ, (
+                "prompted value leaked into environment"
+            )
+            log.info("    PASS: TTY + missing PRIVATE_KEY → prompt invoked once")
+            log.info("    PASS: prompted value reaches Config.private_key")
+            log.info("    PASS: prompted value not written to environment")
+
+        # 3) PRIVATE_KEY already set → getpass MUST NOT be called.
+        os.environ["PRIVATE_KEY"] = TEST_KEY
+        with patch("sys.stdin.isatty", return_value=True), patch(
+            "getpass.getpass"
+        ) as mock_getpass:
+            cfg = bot.Config.from_env()
+            assert mock_getpass.call_count == 0, (
+                "getpass.getpass() was called even though PRIVATE_KEY is set"
+            )
+            assert cfg.private_key == TEST_KEY
+            log.info("    PASS: PRIVATE_KEY set → prompt skipped entirely")
+
+        # 4) Empty prompt response → ConfigError.
+        os.environ.pop("PRIVATE_KEY", None)
+        with patch("sys.stdin.isatty", return_value=True), patch(
+            "getpass.getpass", return_value="  "
+        ):
+            try:
+                bot.Config.from_env()
+            except bot.ConfigError as exc:
+                assert "empty" in str(exc).lower()
+                log.info("    PASS: empty prompt response → ConfigError")
+            else:
+                raise AssertionError(
+                    "Config.from_env accepted an empty prompt response"
+                )
+
+        # 5) The prompted value is never written to .env or any file. We confirm
+        #    this by snapshotting the bot directory before and after a prompt run.
+        bot_dir = REPO_ROOT
+        before = _snapshot_dir_contents(bot_dir)
+        os.environ.pop("PRIVATE_KEY", None)
+        with patch("sys.stdin.isatty", return_value=True), patch(
+            "getpass.getpass", return_value=TEST_KEY
+        ):
+            bot.Config.from_env()
+        after = _snapshot_dir_contents(bot_dir)
+        assert before == after, (
+            "Prompt path modified the filesystem: "
+            f"diff={set(after.items()) ^ set(before.items())}"
+        )
+        log.info("    PASS: prompt path did not write to disk")
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def _snapshot_dir_contents(path: Path) -> dict[str, int]:
+    """Return a name→size map for files in `path`, skipping caches and venv."""
+    snapshot: dict[str, int] = {}
+    for child in path.rglob("*"):
+        rel = child.relative_to(path)
+        parts = rel.parts
+        if any(p in {".venv", "__pycache__", ".git"} for p in parts):
+            continue
+        if child.is_file():
+            snapshot[str(rel)] = child.stat().st_size
+    return snapshot
+
+
 def main() -> int:
     log.info("=== nft-mint-bot simulation ===")
     w3, tester = _make_w3()
@@ -222,6 +339,9 @@ def main() -> int:
 
     log.info("Scenario C: Config.from_env rejects malformed inputs")
     _run_config_validation_tests()
+
+    log.info("Scenario D: PRIVATE_KEY missing → getpass fallback")
+    _run_private_key_prompt_tests()
 
     log.info("=== all simulation assertions passed ===")
     return 0
