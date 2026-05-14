@@ -102,6 +102,61 @@ Common optional knobs:
 - `POLL_INTERVAL_SECONDS` (default `3`)
 - `DRY_RUN=true` to log the would-be tx without sending it
 
+## Running on GitHub Actions
+
+A `workflow_dispatch`-triggered workflow lives at
+[`.github/workflows/mint.yml`](../.github/workflows/mint.yml). It runs the
+bot on a GitHub-hosted runner, pulling `PRIVATE_KEY` and `INFURA_RPC_URL`
+from repo Secrets and `CONTRACT_ADDRESS` from repo Variables.
+
+### One-time setup
+
+In repo **Settings → Secrets and variables → Actions**:
+
+| Type     | Name               | Value                                       |
+| -------- | ------------------ | ------------------------------------------- |
+| Secret   | `PRIVATE_KEY`      | 64-hex-char wallet key (no `0x` is also OK) |
+| Secret   | `INFURA_RPC_URL`   | full RPC URL with project ID                |
+| Variable | `CONTRACT_ADDRESS` | 0x-prefixed contract address                |
+
+### Triggering a run
+
+Repo **Actions** tab → **NFT mint bot** → **Run workflow**. Inputs:
+
+- `dry_run` *(default `true`)* — build + sign the tx but never broadcast.
+  Keep this on for the very first run to confirm wiring before risking funds.
+- `max_runtime_minutes` *(default `30`, max `350`)* — the bot polls
+  `mintActive()` for at most this long. If the window doesn't open, the run
+  ends cleanly with a `notice` annotation.
+- `mint_quantity`, `mint_value_wei`, `poll_interval_seconds`, `log_level` —
+  mirror the env-var knobs above.
+
+The workflow refuses to start if any required Secret/Variable is missing,
+masks `PRIVATE_KEY` with `::add-mask::` defensively, and serializes runs
+with a `concurrency` group so two simultaneous triggers can't race the
+same wallet nonce.
+
+### Security tradeoffs you need to know
+
+Putting a real signing key in repo Secrets is convenient but **not free**:
+
+- **Anyone with write access to `.github/workflows/**` can exfiltrate the
+  secret** by editing the workflow to print or POST it elsewhere. GitHub
+  cannot prevent this — it's a fundamental property of repo-level secrets.
+  At minimum, restrict who has write access; ideally, require PR review on
+  workflow changes via branch protection on `main`.
+- **GitHub Actions runner IPs are public** and frequently rate-limited /
+  blocklisted by anti-bot frontends. For competitive mints, a runner is
+  almost never fast enough; treat this workflow as a convenience for
+  unhurried mints, not an alpha-tier sniper.
+- **Strongly recommended**: fund the wallet with only the minimum needed
+  for the mint + gas. Drain it back to cold storage after the mint
+  confirms.
+- **Optional manual gate**: create a GitHub Environment (e.g. `nft-mint`)
+  with required reviewers, then uncomment the `environment: nft-mint`
+  line in `mint.yml`. Each run will then wait for human approval before
+  consuming the secret.
+
 ## How it works
 
 1. Loads config from environment / `.env`.
