@@ -1,0 +1,7 @@
+-r requirements.txt
+# Used by tests/simulate.py to spin up an in-memory EVM and drive bot.py
+# end-to-end without touching a real network.
+eth-tester[py-evm]>=0.12
+# Only needed when re-compiling tests/MintToggle.sol via tests/recompile_mock.py;
+# the artifact JSON is committed so day-to-day simulation runs do NOT need solc.
+py-solc-x>=2.0
