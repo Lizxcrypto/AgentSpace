@@ -17,7 +17,13 @@ nft-mint-bot/
 ├── abi/
 │   └── default_mint_abi.json   # minimal ABI: mintActive() + mint() / mint(uint256)
 ├── bot.py                      # the bot
-├── requirements.txt
+├── tests/
+│   ├── MintToggle.sol          # mock contract source (for transparency)
+│   ├── MintToggle.json         # pre-compiled abi + bytecode used by simulate.py
+│   ├── recompile_mock.py       # only needed if you modify MintToggle.sol
+│   └── simulate.py             # in-memory end-to-end simulation of bot.py
+├── requirements.txt            # runtime deps
+├── requirements-dev.txt        # adds eth-tester + py-solc-x for simulate.py
 ├── .env.example
 └── README.md
 ```
@@ -48,6 +54,21 @@ DRY_RUN=true python bot.py
 # When you're confident, run for real:
 python bot.py
 ```
+
+### Simulating without touching a real chain
+
+`tests/simulate.py` spins up an in-memory EVM via `eth-tester`/`py-evm`,
+deploys a mock contract that mimics the surface this bot expects, and drives
+`bot.py`'s real logic against it. Useful for confirming everything works with
+zero risk before pointing the bot at a real wallet.
+
+```bash
+pip install -r requirements-dev.txt
+python tests/simulate.py
+```
+
+The script exercises the live-broadcast path, the dry-run path, and config
+validation. A clean run prints `=== all simulation assertions passed ===`.
 
 The bot logs every poll cycle at `DEBUG` level — set `LOG_LEVEL=DEBUG` if you
 want to watch it tick. At `INFO` level (the default) it only logs state
