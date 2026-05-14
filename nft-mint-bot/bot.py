@@ -10,6 +10,7 @@ in this file should ever be hardcoded with a key, address, or RPC URL.
 
 from __future__ import annotations
 
+import getpass
 import json
 import logging
 import os
@@ -56,7 +57,7 @@ class Config:
     def from_env(cls) -> "Config":
         rpc_url = _required_env("INFURA_RPC_URL")
         contract_address = _required_env("CONTRACT_ADDRESS")
-        private_key = _required_env("PRIVATE_KEY")
+        private_key = _resolve_private_key()
 
         if not Web3.is_address(contract_address):
             raise ConfigError(
@@ -66,6 +67,10 @@ class Config:
             private_key = "0x" + private_key
         if len(private_key) != 66:
             raise ConfigError("PRIVATE_KEY must be a 32-byte hex string")
+        try:
+            int(private_key, 16)
+        except ValueError as exc:
+            raise ConfigError("PRIVATE_KEY is not valid hex") from exc
 
         abi_path_env = os.getenv("ABI_PATH", "").strip()
         abi_path = Path(abi_path_env).expanduser() if abi_path_env else DEFAULT_ABI_PATH
@@ -102,6 +107,42 @@ def _required_env(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
         raise ConfigError(f"Missing required env var: {name}")
+    return value
+
+
+def _resolve_private_key(
+    prompt: str = "Enter PRIVATE_KEY (input hidden; not saved to disk): ",
+) -> str:
+    """Return the private key from the environment, or prompt for it.
+
+    The prompt fallback only triggers when ``PRIVATE_KEY`` is absent/empty AND
+    the process is attached to an interactive terminal. In non-interactive
+    contexts (systemd, Docker without ``-it``, CI) we raise a ``ConfigError``
+    so the operator gets a clear failure instead of a process hanging on a
+    prompt no one can answer.
+
+    The value entered at the prompt lives only in memory; it is never written
+    to ``.env`` or any other file. The Config object is the only place that
+    holds it for the lifetime of the process.
+    """
+    value = os.getenv("PRIVATE_KEY", "").strip()
+    if value:
+        return value
+    if not sys.stdin.isatty():
+        raise ConfigError(
+            "Missing required env var: PRIVATE_KEY (and stdin is not a TTY, "
+            "so the interactive prompt fallback is disabled)"
+        )
+    LOG.warning(
+        "PRIVATE_KEY not found in environment — prompting securely. "
+        "This value will NOT be written to .env or any other file."
+    )
+    try:
+        value = getpass.getpass(prompt).strip()
+    except (EOFError, KeyboardInterrupt) as exc:
+        raise ConfigError("PRIVATE_KEY prompt cancelled") from exc
+    if not value:
+        raise ConfigError("PRIVATE_KEY prompt returned an empty value")
     return value
 
 

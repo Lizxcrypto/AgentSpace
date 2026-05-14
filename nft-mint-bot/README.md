@@ -90,7 +90,11 @@ See [`.env.example`](./.env.example) for the full list with comments. Required:
 
 - `INFURA_RPC_URL` — your JSON-RPC endpoint (Infura, Alchemy, your own node…)
 - `CONTRACT_ADDRESS` — the NFT contract
-- `PRIVATE_KEY` — hex private key of the wallet that signs the mint
+- `PRIVATE_KEY` — hex private key of the wallet that signs the mint.
+  **If this is left blank in `.env` (or unset), the bot will prompt you for
+  it securely at startup via `getpass` (hidden input, kept in memory only,
+  never written to any file).** The prompt is skipped in non-interactive
+  contexts so e.g. systemd / Docker runs fail loudly instead of hanging.
 
 Common optional knobs:
 
